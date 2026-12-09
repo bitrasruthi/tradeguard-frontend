@@ -1,0 +1,111 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Activity, ArrowDownRight, ArrowUpRight, Bell, Check, ChevronDown, CircleAlert, Clock3, Eye, Gauge, LockKeyhole, Radio, Shield, ShieldAlert, ShieldCheck, SlidersHorizontal, Sparkles, Waves } from 'lucide-react';
+import './styles.css';
+
+const API = import.meta.env.VITE_API_URL || 'http://localhost:4000';
+const money = v => v == null ? '—' : `${v < 0 ? '−' : ''}₹${Math.abs(v).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+const time = v => v ? new Date(v).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—';
+const demoPositions = [
+  { positionKey: 'NFO:NIFTY27DEC26000CE:I', symbol: 'NIFTY 27 DEC 26000 CE', exchange_segment: 'NFO', net_qty: 65, entryPrice: 124.5, ltp: 163.2, pnl: 2515.5, quote: { open_interest: 182300, average_price: 15120, best_buys: [{price:16300}], best_sells:[{price:16320}] }, protection: { stopLoss: 145, target: 190 }, quoteTime: Date.now() },
+  { positionKey: 'MCX:GOLDM27DECFUT:I', symbol: 'GOLD MINI DEC FUT', exchange_segment: 'MCX', net_qty: 1, entryPrice: 71520, ltp: 71320, pnl: -200, quote: { open_interest: 7460, average_price: 71410, best_buys: [{price:71318}], best_sells:[{price:71325}] }, protection: null, quoteTime: Date.now() }
+];
+const demoAlerts = [
+  { id: 'demo-1', priority: 'P1', type: 'WARNING', title: 'Momentum deterioration', message: 'NIFTY CE premium is losing momentum as the underlying approaches resistance.', action: 'Maintain your existing protective SL. Do not increase risk. Watch for a confirmed structural breakdown.', createdAt: Date.now() - 150000, acknowledged: false, positionKey: demoPositions[0].positionKey },
+  { id: 'demo-2', priority: 'P2', type: 'PROFIT', title: 'Profit is running', message: 'Trend remains constructive. Your position has room to continue.', action: 'Maintain the trailing stop. Avoid premature profit booking.', createdAt: Date.now() - 600000, acknowledged: false, positionKey: demoPositions[0].positionKey }
+];
+
+function App() {
+  const [data, setData] = useState(null);
+  const [engines, setEngines] = useState([]);
+  const [tab, setTab] = useState('alerts');
+  const [editing, setEditing] = useState(null);
+  const [samplePositions, setSamplePositions] = useState(demoPositions);
+  const [sampleAlerts, setSampleAlerts] = useState(demoAlerts);
+  const [toast, setToast] = useState('');
+  const [now, setNow] = useState(Date.now());
+  const [demo, setDemo] = useState(false);
+  useEffect(() => {
+    let mounted = true;
+    const load = async () => {
+      try {
+        const [d, e] = await Promise.all([fetch(`${API}/api/dashboard`).then(r => r.json()), fetch(`${API}/api/engines`).then(r => r.json())]);
+        if (mounted) { setData(d); setEngines(e); setDemo(!d.status?.configured); }
+      } catch { if (mounted) setDemo(true); }
+    };
+    load(); const poll = setInterval(load, 2500); const clock = setInterval(() => setNow(Date.now()), 1000);
+    return () => { mounted = false; clearInterval(poll); clearInterval(clock); };
+  }, []);
+  const sample = demo || !data;
+  const positions = sample ? samplePositions : (data.positions || []);
+  const alerts = sample ? sampleAlerts.filter(a => !a.acknowledged) : (data.alerts || []).filter(a => !a.acknowledged);
+  const openPnl = sample ? positions.reduce((a,p)=>a+p.pnl,0) : data.dailyOpenPnl || 0;
+  const connected = !sample && data.status?.connected && !data.status?.stale;
+  const critical = alerts.filter(a => a.priority === 'P0').length;
+  const activePosition = positions.find(p => p.ltp != null) || positions[0];
+  const onAlert = async id => { if (sample) setSampleAlerts(list => list.map(a => a.id === id ? { ...a, acknowledged: true } : a)); else { await fetch(`${API}/api/alerts/${id}/acknowledge`, { method: 'POST' }); setData(d => d && ({ ...d, alerts: d.alerts.map(a => a.id === id ? { ...a, acknowledged: true } : a) })); } };
+  const saveProtection = async (position, values) => {
+    if (sample) { setSamplePositions(list => list.map(p => p.positionKey === position.positionKey ? { ...p, protection: { stopLoss: values.stopLoss ? Number(values.stopLoss) : null, target: values.target ? Number(values.target) : null } } : p)); setEditing(null); setToast('Preview protection saved'); setTimeout(()=>setToast(''),2500); return true; }
+    const r = await fetch(`${API}/api/protections/${encodeURIComponent(position.positionKey)}`, { method:'PUT', headers:{'content-type':'application/json'}, body:JSON.stringify(values) });
+    const body = await r.json(); if (!r.ok) { setToast(body.error || 'Could not save your plan.'); setTimeout(()=>setToast(''),3500); return body.error || 'Could not save your plan.'; }
+    setData(d => d && ({ ...d, positions: d.positions.map(p => p.positionKey === position.positionKey ? { ...p, protection: body.protection } : p) })); setEditing(null); setToast('Protection plan saved'); setTimeout(()=>setToast(''),2500); return true;
+  };
+  const sendDiscipline = async type => { if (!sample) await fetch(`${API}/api/discipline/event`, { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({type}) }); setToast('Discipline reminder added'); setTimeout(()=>setToast(''),2500); };
+  const enginesOn = engines.filter(e => e.state === 'active').length;
+
+  return <div className="app-shell">
+    <aside className="sidebar">
+      <div className="brand"><div className="brand-mark"><Waves size={19}/></div><div><b>SAHI</b><span>TRADE GUARDIAN</span></div></div>
+      <div className="side-label">WORKSPACE</div>
+      <button className={`nav-item ${tab==='alerts'?'selected':''}`} onClick={()=>setTab('alerts')}><Bell size={17}/>Attention <i>{alerts.length || '—'}</i></button>
+      <button className={`nav-item ${tab==='positions'?'selected':''}`} onClick={()=>setTab('positions')}><Activity size={17}/>Positions <i>{positions.length}</i></button>
+      <button className={`nav-item ${tab==='orders'?'selected':''}`} onClick={()=>setTab('orders')}><Radio size={17}/>Order activity</button>
+      <div className="side-label engines-label">INTELLIGENCE</div>
+      <button className={`nav-item ${tab==='engines'?'selected':''}`} onClick={()=>setTab('engines')}><Eye size={17}/>Monitoring engines</button>
+      <div className="side-spacer"/>
+      <div className="sidebar-rule"/>
+      <button className="nav-item" onClick={()=>sendDiscipline('fomo')}><Shield size={17}/>Discipline check-in</button>
+      <div className="sidebar-footer"><div className={`tiny-dot ${connected?'green':'amber'}`}/><span>{connected?'SAHI linked':sample?'Preview mode':'Connection needs attention'}</span><button onClick={()=>setTab('engines')} aria-label="Connection details"><ChevronDown size={15}/></button></div>
+    </aside>
+    <main className="main">
+      <header className="topbar"><div className="breadcrumb">Trade Guardian <span>/</span> <b>{tab==='alerts'?'Attention':tab==='positions'?'Positions':tab==='orders'?'Order activity':'Intelligence'}</b></div><div className="top-actions"><div className={`connection ${connected?'online':''}`}><span className="pulse"/>{connected?'Live monitoring':sample?'Sample data':'Waiting for SAHI'}</div><button className="icon-button" onClick={()=>setTab('alerts')} aria-label="Alerts"><Bell size={18}/>{critical>0&&<em>{critical}</em>}</button><div className="avatar">TG</div></div></header>
+      <div className="content">
+        <section className="hero-row"><div><div className="eyebrow"><span className="live-dot"/> GUARDIAN STATUS</div><h1>{critical ? 'Your attention is needed.' : 'Your risk is within view.'}</h1><p>{critical ? `${critical} immediate ${critical===1?'alert requires':'alerts require'} a decision.` : 'SAHI watches the detail. You see the decisions that matter.'}</p></div><div className={`hero-status ${connected?'safe':''}`}><div className="status-icon">{critical?<ShieldAlert size={20}/>:<ShieldCheck size={20}/>}</div><div><b>{critical?'Review critical alerts':connected?'Monitoring positions':sample?'Preview mode':'Connecting to SAHI'}</b><span>{sample?'Connect your read-only SAHI API to show your account':`${enginesOn} monitoring engines active`}</span></div></div></section>
+        {sample&&<div className="preview-note"><Sparkles size={15}/><span><b>Preview mode</b> — sample positions and alerts show the intended experience. Add your rotated SAHI credentials in the backend <code>.env</code> to connect live data.</span></div>}
+        <section className="metrics"><div className="metric-card"><div className="metric-head"><span>OPEN POSITIONS</span><Activity size={15}/></div><div className="metric-value">{positions.length}<small> being monitored</small></div><div className="metric-foot"><span className="metric-tag"><Radio size={12}/>{connected?'Synced with SAHI':'Live data not connected'}</span></div></div><div className="metric-card"><div className="metric-head"><span>OPEN P&amp;L</span><Gauge size={15}/></div><div className={`metric-value ${openPnl>=0?'positive':'negative'}`}>{money(openPnl)}</div><div className="metric-foot">Across current open positions</div></div><div className="metric-card"><div className="metric-head"><span>NEEDS ATTENTION</span><CircleAlert size={15}/></div><div className="metric-value">{alerts.length}<small> active alerts</small></div><div className="metric-foot"><span className={critical?'priority-text':'muted'}>{critical?`${critical} P0 · immediate`: 'Nothing urgent right now'}</span></div></div><div className="metric-card"><div className="metric-head"><span>LAST SYNC</span><Clock3 size={15}/></div><div className="metric-value sync-value">{sample?'Preview':time(data?.status?.fetchedAt || now)}</div><div className="metric-foot">{connected?'Orders and prices refreshed':'Waiting for account connection'}</div></div></section>
+
+        {tab==='alerts'&&<div className="content-grid"><section className="panel alerts-panel"><div className="panel-heading"><div><div className="eyebrow">YOUR ATTENTION</div><h2>Actionable alerts</h2></div><span className="quiet-label"><span className="tiny-dot green"/> Only what matters</span></div>
+          {alerts.length===0?<div className="empty"><div className="empty-icon"><ShieldCheck size={22}/></div><b>Nothing needs your attention</b><span>SAHI will surface a clear next step when a risk rule is triggered.</span></div>:<div className="alert-list">{alerts.map(a=><AlertCard key={a.id} alert={a} position={positions.find(p=>p.positionKey===a.positionKey)} onAcknowledge={onAlert}/>)}</div>}
+          <div className="discipline-strip"><div className="discipline-symbol"><LockKeyhole size={17}/></div><div><b>Pause before the next trade</b><span>Keep to your plan. A missed setup is not a loss.</span></div><button onClick={()=>sendDiscipline('fomo')}>Take a moment <ArrowUpRight size={14}/></button></div>
+        </section><div className="right-rail"><PositionCard position={activePosition} onEdit={setEditing}/><div className="panel discipline-panel"><div className="panel-heading compact"><div><div className="eyebrow">EMOTIONAL GUARD</div><h2>Check in with yourself</h2></div><Shield size={17}/></div><p>What are you feeling before your next decision?</p><div className="emotion-actions"><button onClick={()=>sendDiscipline('loss')}>Recover a loss</button><button onClick={()=>sendDiscipline('fomo')}>Fear of missing out</button><button onClick={()=>sendDiscipline('profit')}>Tempted to exit early</button></div></div></div></div>}
+        {tab==='positions'&&<section className="panel wide-panel"><div className="panel-heading"><div><div className="eyebrow">LIVE EXPOSURE</div><h2>Positions under watch</h2></div><span className="quiet-label">{positions.length} active</span></div><div className="position-table"><div className="table-head"><span>INSTRUMENT</span><span>QTY</span><span>ENTRY</span><span>LAST PRICE</span><span>OPEN P&amp;L</span><span>PROTECTION</span></div>{positions.map(p=><PositionRow key={p.positionKey} position={p} onEdit={setEditing}/>)}</div>{positions.length===0&&<div className="empty"><b>No open positions found</b><span>Open positions from your SAHI account will appear here.</span></div>}</section>}
+        {tab==='orders'&&<section className="panel wide-panel"><div className="panel-heading"><div><div className="eyebrow">READ ONLY · SAHI</div><h2>Order activity</h2></div><span className="quiet-label">Filled and pending orders</span></div><Orders data={data} sample={sample}/></section>}
+        {tab==='engines'&&<section className="panel wide-panel"><div className="panel-heading"><div><div className="eyebrow">BACKGROUND INTELLIGENCE</div><h2>What SAHI is watching</h2></div><span className="quiet-label"><Eye size={14}/> Detail stays in the background</span></div><div className="engine-grid">{(engines.length?engines:[]).map((e,i)=><div className="engine-item" key={e.name}><div className="engine-icon">{[<Activity/>,<Waves/>,<Gauge/>,<SlidersHorizontal/>,<Shield/>,<Radio/>,<LockKeyhole/>][i%7]}</div><div><b>{e.name}</b><span>{e.note || 'Combining market signals to avoid noisy alerts.'}</span></div><span className={`engine-state ${e.state}`}>{e.state==='active'?'ACTIVE':e.state==='read-only'?'READ ONLY':e.state==='limited'?'LIMITED':'SETUP'}</span></div>)}{sample&&!engines.length&&<div className="system-note"><CircleAlert size={17}/>Connect the backend to inspect monitoring engine status.</div>}</div><div className="boundary-note"><ShieldCheck size={18}/><div><b>Read-only by design</b><span>SAHI can observe orders and positions but does not place, change, or cancel broker orders. Stops and targets saved here are alert thresholds, not exchange orders.</span></div></div></section>}
+        <footer className="footer"><span>SAHI · Trade Guardian</span><span>Observe everything. Alert only when necessary.</span><span>Personal risk tool · No guarantee of results</span></footer>
+      </div>
+    </main>
+    {editing&&<ProtectionModal position={editing} onClose={()=>setEditing(null)} onSave={saveProtection}/>}
+    {toast&&<div className="toast"><Check size={16}/>{toast}</div>}
+  </div>;
+}
+
+function AlertCard({alert:a,position,onAcknowledge}) {
+  const kind = a.priority==='P0'?'critical':a.priority==='P1'?'warning':a.priority==='P2'?'profit':'system';
+  return <article className={`alert-card ${kind}`}><div className="alert-top"><div className="alert-type"><span className="alert-glyph">{kind==='critical'?<ShieldAlert size={16}/>:kind==='profit'?<ArrowUpRight size={16}/>:kind==='system'?<CircleAlert size={16}/>:<Activity size={16}/>}</span><b>{a.type==='EMOTIONAL'?'EMOTIONAL ALERT':a.type==='SYSTEM'?'SYSTEM ALERT':a.type==='PROFIT'?'PROFIT PROTECTION':kind==='warning'?'RISK INCREASING':'CAPITAL PROTECTION'}</b></div><div className="alert-meta"><span className={`priority ${kind}`}>{a.priority}</span><span>{time(a.createdAt)}</span></div></div><h3>{a.title}</h3><div className="alert-instrument">{position?.symbol || (a.positionKey ? a.positionKey.split(':')[1] : 'Account discipline')}</div><p className="alert-message">{a.message}</p><div className="recommendation"><div className="rec-label">SAHI RECOMMENDATION</div><b>{a.action || 'Follow your written trade plan. Avoid increasing risk.'}</b></div><div className="alert-bottom"><span><Shield size={13}/> No automatic orders</span><button onClick={()=>onAcknowledge(a.id)}>Acknowledge <Check size={14}/></button></div></article>;
+}
+function PositionCard({position:p,onEdit}) {
+  if(!p) return <div className="panel position-card no-position"><div className="eyebrow">ACTIVE POSITION</div><div className="empty-icon"><Activity size={21}/></div><b>No live position to display</b><span>Your current risk appears here after SAHI connects.</span></div>;
+  const q=p.quote||{}; const spread=q.best_sells?.[0]?.price!=null&&q.best_buys?.[0]?.price!=null?(q.best_sells[0].price-q.best_buys[0].price)/100:null;
+  return <div className="panel position-card"><div className="panel-heading compact"><div><div className="eyebrow">ACTIVE POSITION</div><h2>{p.symbol}</h2></div><span className="monitoring-pill"><span className="tiny-dot green"/> MONITORING</span></div><div className="position-line"><div><span>LAST PRICE</span><strong>₹{Number(p.ltp||0).toLocaleString('en-IN',{minimumFractionDigits:2})}</strong></div><div className={`pnl-chip ${(p.pnl||0)>=0?'up':'down'}`}>{(p.pnl||0)>=0?<ArrowUpRight size={13}/>:<ArrowDownRight size={13}/>} {money(p.pnl)}</div></div><div className="position-facts"><div><span>Entry price</span><b>₹{Number(p.entryPrice||0).toLocaleString('en-IN',{minimumFractionDigits:2})}</b></div><div><span>Net quantity</span><b>{p.net_qty} units</b></div><div><span>Open interest</span><b>{q.open_interest?.toLocaleString('en-IN')||'—'}</b></div><div><span>Bid / ask spread</span><b>{spread==null?'—':`₹${spread.toFixed(2)}`}</b></div></div><div className="protect-block"><div className="protect-head"><span><ShieldCheck size={14}/> PROTECTION PLAN</span><button onClick={()=>onEdit(p)}><SlidersHorizontal size={13}/> Edit</button></div><div className="protection-levels"><div><span>Stop level</span><b>{p.protection?.stopLoss?`₹${p.protection.stopLoss}`:'Not set'}</b></div><div className="level-track"><i/></div><div className="target"><span>Target</span><b>{p.protection?.target?`₹${p.protection.target}`:'Not set'}</b></div></div><div className="protect-help">Reminder thresholds only · not broker orders</div></div></div>;
+}
+function PositionRow({position:p,onEdit}) { return <div className="table-row"><div className="instrument-cell"><span className="instrument-badge">{p.exchange_segment?.slice(0,3)}</span><b>{p.symbol}</b></div><span>{p.net_qty}</span><span>{money(p.entryPrice)}</span><span>{money(p.ltp)}</span><span className={(p.pnl||0)>=0?'positive':'negative'}>{money(p.pnl)}</span><button className="table-action" onClick={()=>onEdit(p)}>{p.protection?.stopLoss?'Review plan':'Set protection'}</button></div>; }
+function ProtectionModal({position:p,onClose,onSave}) {
+  const [stopLoss,setStop]=useState(p.protection?.stopLoss||''); const [target,setTarget]=useState(p.protection?.target||''); const [error,setError]=useState('');
+  return <div className="modal-backdrop" onClick={onClose}><form className="modal" onSubmit={async e=>{e.preventDefault();setError('');const ok=await onSave(p,{stopLoss,target});if(ok===false)setError('The stop cannot be widened or cleared while this position is open.');}} onClick={e=>e.stopPropagation()}><button type="button" className="modal-close" onClick={onClose}>×</button><div className="eyebrow">POSITION PROTECTION</div><h2>Set your boundaries</h2><p>{p.symbol} · This saves alert levels in your browser dashboard only. It will not create or alter broker orders.</p><label>Stop-loss alert level (₹)<input type="number" step="0.05" min="0" value={stopLoss} onChange={e=>setStop(e.target.value)} placeholder="Set your pre-defined stop"/></label><label>Target alert level (₹)<input type="number" step="0.05" min="0" value={target} onChange={e=>setTarget(e.target.value)} placeholder="Optional target"/></label>{error&&<div className="form-error">{error}</div>}<div className="modal-warning"><ShieldAlert size={15}/>A saved stop cannot be widened or removed while this position stays open.</div><button className="primary-button">Save alert levels <Check size={15}/></button></form></div>;
+}
+function Orders({data,sample}) {
+  if(sample) return <div className="empty"><div className="empty-icon"><Radio size={20}/></div><b>Sample order activity</b><span>Order updates will appear here when the read-only SAHI connection is set up.</span></div>;
+  const orders=data?.orders||[]; return orders.length?<div className="position-table"><div className="table-head order-head"><span>INSTRUMENT</span><span>SIDE</span><span>QUANTITY</span><span>AVG. PRICE</span><span>STATUS</span><span>UPDATED</span></div>{orders.slice(0,50).map(o=><div className="table-row order-row" key={o.order_id}><b>{o.symbol}</b><span>{o.txn_type==='B'?'BUY':'SELL'}</span><span>{o.filled_qty}/{o.qty}</span><span>{money(o.avg_price/100)}</span><span className="order-status">{o.status}</span><span>{time(o.last_modified_at)}</span></div>)}</div>:<div className="empty"><b>No orders found today</b><span>Today's broker order activity will be shown here.</span></div>;
+}
+
+createRoot(document.getElementById('root')).render(<App/>);
